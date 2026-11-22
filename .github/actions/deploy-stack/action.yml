@@ -1,0 +1,191 @@
+name: Deploy OpenRoots stack
+description: Deploy one environment from GHCR images, health-check it and roll back on failure.
+
+inputs:
+  environment:
+    description: dev, staging or prod; selects deploy/environments/<environment>.env
+    required: true
+  image-registry:
+    description: Registry and namespace, e.g. ghcr.io/hashu-17
+    required: true
+  image-tag:
+    description: Tag of the three application images to deploy, e.g. sha-1a2b3c4
+    required: true
+  deploy-root:
+    description: Directory that holds one folder per environment
+    required: false
+    default: C:\openroots
+  python:
+    description: Python used for the health check
+    required: false
+    default: python
+  registry-username:
+    description: Account that owns the deploy token
+    required: true
+  registry-token:
+    description: GHCR pull token (classic PAT, read:packages only, 7-day expiry)
+    required: true
+  postgres-password:
+    required: true
+    description: Database password for this environment
+  jwt-secret:
+    required: true
+    description: Base64 HMAC key (32+ bytes) for access tokens
+  mqtt-admin-password:
+    required: true
+    description: Mosquitto dynamic-security admin password
+  mqtt-ingestor-password:
+    required: true
+    description: Password the Go ingestion service uses on the broker
+  registry-api-key:
+    required: true
+    description: Key the Go ingestion service uses to read the device registry
+  bootstrap-admin-email:
+    required: false
+    default: ''
+    description: First platform admin, only used while no admin exists
+  bootstrap-admin-password:
+    required: false
+    default: ''
+    description: Password for the bootstrap admin
+
+outputs:
+  previous-tag:
+    description: Image tag that was running before this deploy (empty on first deploy)
+    value: ${{ steps.prepare.outputs.previous-tag }}
+  stack-dir:
+    description: Directory holding this environment's compose file and .env
+    value: ${{ steps.prepare.outputs.stack-dir }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare environment directory and .env
+      id: prepare
+      shell: powershell
+      env:
+        DEPLOY_ENV: ${{ inputs.environment }}
+        DEPLOY_ROOT: ${{ inputs.deploy-root }}
+        IMAGE_REGISTRY: ${{ inputs.image-registry }}
+        IMAGE_TAG: ${{ inputs.image-tag }}
+        S_POSTGRES_PASSWORD: ${{ inputs.postgres-password }}
+        S_OPENROOTS_JWT_SECRET: ${{ inputs.jwt-secret }}
+        S_MQTT_ADMIN_PASSWORD: ${{ inputs.mqtt-admin-password }}
+        S_MQTT_INGESTOR_PASSWORD: ${{ inputs.mqtt-ingestor-password }}
+        S_INGESTION_REGISTRY_API_KEY: ${{ inputs.registry-api-key }}
+        S_OPENROOTS_BOOTSTRAP_ADMIN_EMAIL: ${{ inputs.bootstrap-admin-email }}
+        S_OPENROOTS_BOOTSTRAP_ADMIN_PASSWORD: ${{ inputs.bootstrap-admin-password }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if ($env:DEPLOY_ENV -notin @('dev', 'staging', 'prod')) {
+          Write-Host "::error::Unknown environment '$env:DEPLOY_ENV'"; exit 1
+        }
+        $base = "deploy/environments/$env:DEPLOY_ENV.env"
+        $dir = Join-Path $env:DEPLOY_ROOT $env:DEPLOY_ENV
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+        # Own copy of compose + broker config, so the stack survives workspace cleanup.
+        Copy-Item deploy/docker-compose.deploy.yml (Join-Path $dir 'docker-compose.yml') -Force
+        $brokerConfig = Join-Path $dir 'mosquitto\config'
+        New-Item -ItemType Directory -Force -Path $brokerConfig | Out-Null
+        Copy-Item mosquitto/config/* $brokerConfig -Recurse -Force
+
+        $previous = ''
+        $releaseFile = Join-Path $dir 'release.json'
+        if (Test-Path $releaseFile) { $previous = (Get-Content $releaseFile -Raw | ConvertFrom-Json).image_tag }
+
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $lines.AddRange([string[]](Get-Content $base))
+        $lines.Add('')
+        $lines.Add('# ---- written by deploy-stack; do not edit by hand ----')
+        $lines.Add("IMAGE_REGISTRY=$env:IMAGE_REGISTRY")
+        $lines.Add("IMAGE_TAG=$env:IMAGE_TAG")
+        $missing = @()
+        foreach ($name in 'POSTGRES_PASSWORD', 'OPENROOTS_JWT_SECRET', 'MQTT_ADMIN_PASSWORD', 'MQTT_INGESTOR_PASSWORD', 'INGESTION_REGISTRY_API_KEY', 'OPENROOTS_BOOTSTRAP_ADMIN_EMAIL', 'OPENROOTS_BOOTSTRAP_ADMIN_PASSWORD') {
+          $value = [Environment]::GetEnvironmentVariable("S_$name")
+          if (-not $value) {
+            if ($name -notlike 'OPENROOTS_BOOTSTRAP_*') { $missing += $name }
+            continue
+          }
+          if ($value.Contains("'") -or $value.Contains("`n")) {
+            Write-Host "::error::$name contains a quote or newline, which Compose .env files cannot hold safely."; exit 1
+          }
+          # Single quotes stop Compose from interpolating $ inside secrets.
+          $lines.Add("$name='$value'")
+        }
+        if ($missing.Count -gt 0) {
+          Write-Host "::error::Add these secrets to the GitHub '$env:DEPLOY_ENV' environment: $($missing -join ', ')"; exit 1
+        }
+        [System.IO.File]::WriteAllLines((Join-Path $dir '.env'), $lines, (New-Object System.Text.UTF8Encoding($false)))
+
+        "stack-dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "previous-tag=$previous" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        Write-Host "Deploying $env:IMAGE_TAG to $env:DEPLOY_ENV (previous: $(if ($previous) { $previous } else { 'none' }))"
+
+    - name: Log in to the image registry
+      shell: powershell
+      env:
+        REGISTRY_USER: ${{ inputs.registry-username }}
+        REGISTRY_TOKEN: ${{ inputs.registry-token }}
+        IMAGE_REGISTRY: ${{ inputs.image-registry }}
+      run: |
+        $registryHost = $env:IMAGE_REGISTRY.Split('/')[0]
+        $env:REGISTRY_TOKEN | docker login $registryHost --username $env:REGISTRY_USER --password-stdin
+        if ($LASTEXITCODE -ne 0) { Write-Host "::error::Registry login failed; check that GHCR_DEPLOY_TOKEN has not expired."; exit 1 }
+
+    - name: Pull, start and health-check (roll back on failure)
+      shell: powershell
+      env:
+        DEPLOY_ENV: ${{ inputs.environment }}
+        STACK_DIR: ${{ steps.prepare.outputs.stack-dir }}
+        PREVIOUS_TAG: ${{ steps.prepare.outputs.previous-tag }}
+        IMAGE_TAG: ${{ inputs.image-tag }}
+        PYTHON: ${{ inputs.python }}
+      run: |
+        $ErrorActionPreference = 'Continue'
+        $envFile = Join-Path $env:STACK_DIR '.env'
+        $composeFile = Join-Path $env:STACK_DIR 'docker-compose.yml'
+        $compose = @('compose', '--project-directory', $env:STACK_DIR, '-f', $composeFile, '--env-file', $envFile)
+
+        function Start-Release {
+          & docker @compose config --quiet
+          if ($LASTEXITCODE -ne 0) { return $false }
+          & docker @compose pull --quiet
+          if ($LASTEXITCODE -ne 0) { return $false }
+          & docker @compose up --detach --remove-orphans --wait --wait-timeout 300
+          if ($LASTEXITCODE -ne 0) { return $false }
+          & $env:PYTHON deploy/scripts/healthcheck.py --env-file $envFile --compose-file $composeFile
+          return ($LASTEXITCODE -eq 0)
+        }
+
+        if (Start-Release) {
+          @{ image_tag = $env:IMAGE_TAG; sha = $env:GITHUB_SHA; ref = $env:GITHUB_REF; run_id = $env:GITHUB_RUN_ID; deployed_at = (Get-Date).ToUniversalTime().ToString('o') } |
+            ConvertTo-Json | Set-Content (Join-Path $env:STACK_DIR 'release.json') -Encoding utf8
+          "Deployed ``$env:IMAGE_TAG`` to **$env:DEPLOY_ENV**." | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          exit 0
+        }
+
+        Write-Host "::error::$env:IMAGE_TAG failed to start or failed its health check on $env:DEPLOY_ENV."
+        & docker @compose logs --tail 80
+        if (-not $env:PREVIOUS_TAG) {
+          Write-Host "::error::No earlier release recorded for $env:DEPLOY_ENV; nothing to roll back to."
+          exit 1
+        }
+
+        Write-Host "Rolling $env:DEPLOY_ENV back to $env:PREVIOUS_TAG"
+        # Write without a BOM; Compose would read it as part of the first key.
+        $rolledBack = (Get-Content $envFile) -replace '^IMAGE_TAG=.*$', "IMAGE_TAG=$env:PREVIOUS_TAG"
+        [System.IO.File]::WriteAllLines($envFile, [string[]]$rolledBack, (New-Object System.Text.UTF8Encoding($false)))
+        if (Start-Release) {
+          "Deploy of ``$env:IMAGE_TAG`` to **$env:DEPLOY_ENV** failed; rolled back to ``$env:PREVIOUS_TAG``." | Out-File $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+        } else {
+          Write-Host "::error::Rollback to $env:PREVIOUS_TAG also failed; $env:DEPLOY_ENV needs attention."
+        }
+        exit 1
+
+    - name: Log out of the image registry
+      if: always()
+      shell: powershell
+      env:
+        IMAGE_REGISTRY: ${{ inputs.image-registry }}
+      run: docker logout $env:IMAGE_REGISTRY.Split('/')[0] | Out-Null
