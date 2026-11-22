@@ -8,6 +8,8 @@ on:
       - spring-mqtt-ingestion
       - go-mqtt-ingestion
   workflow_dispatch:
+  # Reused by release.yml so releases pass the same checks as PRs.
+  workflow_call:
 
 permissions:
   contents: read
@@ -118,3 +120,17 @@ jobs:
 
       - name: Build frontend image
         run: docker build --tag openroots-frontend:ci frontend
+
+  ops:
+    name: ops scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Deploy script tests
+        run: python -m unittest discover -s deploy/scripts/tests -v
