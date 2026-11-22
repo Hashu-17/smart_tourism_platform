@@ -1,0 +1,242 @@
+name: Release
+
+# main → dev, vX.Y.Z-rc.N → staging, vX.Y.Z → prod. See docs/operations/deployment.md.
+# Never add pull_request: deploy jobs run on the self-hosted runner.
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    outputs:
+      environment: ${{ steps.target.outputs.environment }}
+      version: ${{ steps.target.outputs.version }}
+      registry: ${{ steps.names.outputs.registry }}
+      image-tag: ${{ steps.names.outputs.image-tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pick target environment
+        id: target
+        run: python3 deploy/scripts/validate_release.py classify --ref "$GITHUB_REF" --sha "$GITHUB_SHA"
+
+      - name: Image names
+        id: names
+        run: |
+          echo "registry=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+          echo "image-tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: test
+    needs: plan
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    name: build and push images
+    needs: [plan, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - service: backend
+            context: .
+          - service: ingestion
+            context: ingestion
+          - service: frontend
+            context: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build once per commit: a tag on an already-built commit reuses its image.
+      - name: Reuse image if this commit was already built
+        id: existing
+        env:
+          IMAGE: ${{ needs.plan.outputs.registry }}/openroots-${{ matrix.service }}
+          SHA_TAG: ${{ needs.plan.outputs.image-tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$SHA_TAG" > /dev/null 2>&1; then
+            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE:$SHA_TAG"
+            digest=$(docker buildx imagetools inspect "$IMAGE:$SHA_TAG" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+            echo "| openroots-${{ matrix.service }} | \`$digest\` | reused |" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Image metadata
+        if: steps.existing.outputs.reused != 'true'
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.plan.outputs.registry }}/openroots-${{ matrix.service }}
+          tags: |
+            type=raw,value=${{ needs.plan.outputs.image-tag }}
+            type=raw,value=${{ needs.plan.outputs.version }}
+          labels: |
+            org.opencontainers.image.title=openroots-${{ matrix.service }}
+
+      - name: Build and push
+        if: steps.existing.outputs.reused != 'true'
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          provenance: true
+
+      - name: Record digest
+        if: steps.existing.outputs.reused != 'true'
+        run: echo "| openroots-${{ matrix.service }} | \`${{ steps.build.outputs.digest }}\` | built |" >> "$GITHUB_STEP_SUMMARY"
+
+  validate:
+    name: validate release
+    needs: [plan, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      deployments: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Release gates
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >
+          python3 deploy/scripts/validate_release.py check
+          --ref "$GITHUB_REF" --sha "$GITHUB_SHA" --repo "$GITHUB_REPOSITORY"
+          --registry "${{ needs.plan.outputs.registry }}"
+          --image-tag "${{ needs.plan.outputs.image-tag }}"
+
+  deploy-dev:
+    name: deploy dev
+    needs: [plan, validate]
+    if: needs.plan.outputs.environment == 'dev'
+    runs-on: [self-hosted, Windows, X64, openroots-smoke]
+    environment:
+      name: dev
+      url: http://localhost:15173
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: py
+        uses: ./.github/actions/ops-python
+        with:
+          python: ${{ vars.SMOKE_PYTHON }}
+
+      - uses: ./.github/actions/deploy-stack
+        with:
+          environment: dev
+          python: ${{ steps.py.outputs.python }}
+          image-registry: ${{ needs.plan.outputs.registry }}
+          image-tag: ${{ needs.plan.outputs.image-tag }}
+          registry-username: ${{ vars.GHCR_DEPLOY_USER }}
+          registry-token: ${{ secrets.GHCR_DEPLOY_TOKEN }}
+          postgres-password: ${{ secrets.POSTGRES_PASSWORD }}
+          jwt-secret: ${{ secrets.OPENROOTS_JWT_SECRET }}
+          mqtt-admin-password: ${{ secrets.MQTT_ADMIN_PASSWORD }}
+          mqtt-ingestor-password: ${{ secrets.MQTT_INGESTOR_PASSWORD }}
+          registry-api-key: ${{ secrets.INGESTION_REGISTRY_API_KEY }}
+          bootstrap-admin-email: ${{ secrets.OPENROOTS_BOOTSTRAP_ADMIN_EMAIL }}
+          bootstrap-admin-password: ${{ secrets.OPENROOTS_BOOTSTRAP_ADMIN_PASSWORD }}
+
+  deploy-staging:
+    name: deploy staging
+    needs: [plan, validate]
+    if: needs.plan.outputs.environment == 'staging'
+    runs-on: [self-hosted, Windows, X64, openroots-smoke]
+    environment:
+      name: staging
+      url: http://localhost:25173
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: py
+        uses: ./.github/actions/ops-python
+        with:
+          python: ${{ vars.SMOKE_PYTHON }}
+
+      - uses: ./.github/actions/deploy-stack
+        with:
+          environment: staging
+          python: ${{ steps.py.outputs.python }}
+          image-registry: ${{ needs.plan.outputs.registry }}
+          image-tag: ${{ needs.plan.outputs.image-tag }}
+          registry-username: ${{ vars.GHCR_DEPLOY_USER }}
+          registry-token: ${{ secrets.GHCR_DEPLOY_TOKEN }}
+          postgres-password: ${{ secrets.POSTGRES_PASSWORD }}
+          jwt-secret: ${{ secrets.OPENROOTS_JWT_SECRET }}
+          mqtt-admin-password: ${{ secrets.MQTT_ADMIN_PASSWORD }}
+          mqtt-ingestor-password: ${{ secrets.MQTT_INGESTOR_PASSWORD }}
+          registry-api-key: ${{ secrets.INGESTION_REGISTRY_API_KEY }}
+          bootstrap-admin-email: ${{ secrets.OPENROOTS_BOOTSTRAP_ADMIN_EMAIL }}
+          bootstrap-admin-password: ${{ secrets.OPENROOTS_BOOTSTRAP_ADMIN_PASSWORD }}
+
+  deploy-prod:
+    name: deploy prod
+    needs: [plan, validate]
+    if: needs.plan.outputs.environment == 'prod'
+    runs-on: [self-hosted, Windows, X64, openroots-smoke]
+    environment:
+      name: prod
+      url: http://localhost:35173
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: py
+        uses: ./.github/actions/ops-python
+        with:
+          python: ${{ vars.SMOKE_PYTHON }}
+
+      - uses: ./.github/actions/deploy-stack
+        with:
+          environment: prod
+          python: ${{ steps.py.outputs.python }}
+          image-registry: ${{ needs.plan.outputs.registry }}
+          image-tag: ${{ needs.plan.outputs.image-tag }}
+          registry-username: ${{ vars.GHCR_DEPLOY_USER }}
+          registry-token: ${{ secrets.GHCR_DEPLOY_TOKEN }}
+          postgres-password: ${{ secrets.POSTGRES_PASSWORD }}
+          jwt-secret: ${{ secrets.OPENROOTS_JWT_SECRET }}
+          mqtt-admin-password: ${{ secrets.MQTT_ADMIN_PASSWORD }}
+          mqtt-ingestor-password: ${{ secrets.MQTT_INGESTOR_PASSWORD }}
+          registry-api-key: ${{ secrets.INGESTION_REGISTRY_API_KEY }}
+          bootstrap-admin-email: ${{ secrets.OPENROOTS_BOOTSTRAP_ADMIN_EMAIL }}
+          bootstrap-admin-password: ${{ secrets.OPENROOTS_BOOTSTRAP_ADMIN_PASSWORD }}
