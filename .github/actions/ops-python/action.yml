@@ -1,0 +1,50 @@
+name: Ops Python
+description: Create a virtualenv on the self-hosted runner and install requirements.
+
+inputs:
+  python:
+    description: Path to python.exe; pass vars.SMOKE_PYTHON (empty means python on PATH)
+    required: false
+    default: ''
+  venv:
+    description: Virtualenv directory, relative to the workspace
+    required: false
+    default: .venv-ops
+  requirements:
+    description: Requirements file to install (empty installs nothing)
+    required: false
+    default: ''
+
+outputs:
+  python:
+    description: Absolute path of the virtualenv's python.exe
+    value: ${{ steps.venv.outputs.python }}
+
+runs:
+  using: composite
+  steps:
+    - id: venv
+      shell: powershell
+      env:
+        BASE_PYTHON: ${{ inputs.python }}
+        VENV: ${{ inputs.venv }}
+        REQUIREMENTS: ${{ inputs.requirements }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $base = $env:BASE_PYTHON
+        if (-not $base) {
+          $found = Get-Command python -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*WindowsApps*' } | Select-Object -First 1
+          if ($found) { $base = $found.Source }
+        }
+        if (-not $base -or -not (Test-Path $base)) {
+          Write-Host "::error::Python not found. Set the SMOKE_PYTHON repository variable or put python on the runner PATH."
+          exit 1
+        }
+        & $base -m venv $env:VENV
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $python = (Resolve-Path (Join-Path $env:VENV 'Scripts\python.exe')).Path
+        if ($env:REQUIREMENTS) {
+          & $python -m pip install --disable-pip-version-check --quiet -r $env:REQUIREMENTS
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        "python=$python" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
