@@ -1,0 +1,108 @@
+# Image-based stack for dev/staging/prod. See docs/operations/deployment.md.
+name: ${COMPOSE_PROJECT_NAME:?Set COMPOSE_PROJECT_NAME}
+
+x-restart: &restart
+  restart: unless-stopped
+
+services:
+  database:
+    <<: *restart
+    image: timescale/timescaledb:2.17.2-pg16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:?Set POSTGRES_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  mosquitto:
+    <<: *restart
+    image: eclipse-mosquitto:2.1.2-alpine
+    environment:
+      MQTT_ADMIN_USERNAME: ${MQTT_ADMIN_USERNAME:-openroots-admin}
+      MQTT_ADMIN_PASSWORD: ${MQTT_ADMIN_PASSWORD:?Set MQTT_ADMIN_PASSWORD}
+      MQTT_INGESTOR_USERNAME: ${MQTT_INGESTOR_USERNAME:-telemetry-ingestor}
+      MQTT_INGESTOR_PASSWORD: ${MQTT_INGESTOR_PASSWORD:?Set MQTT_INGESTOR_PASSWORD}
+    command: ["/bin/sh", "/mosquitto/config/start-broker.sh"]
+    volumes:
+      - ${MOSQUITTO_CONFIG_DIR:-./mosquitto/config}:/mosquitto/config:ro
+      - mosquitto_data:/mosquitto/data
+    ports:
+      - "${MQTT_BIND_ADDRESS:-127.0.0.1}:${MQTT_PORT:?Set MQTT_PORT}:1883"
+    healthcheck:
+      test: ["CMD-SHELL", "mosquitto_ctrl -h 127.0.0.1 -u \"$${MQTT_ADMIN_USERNAME}\" -P \"$${MQTT_ADMIN_PASSWORD}\" dynsec getDefaultACLAccess publishClientSend >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  backend:
+    <<: *restart
+    image: ${IMAGE_REGISTRY:?Set IMAGE_REGISTRY}/openroots-backend:${IMAGE_TAG:?Set IMAGE_TAG}
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://database:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      OPENROOTS_JWT_SECRET: ${OPENROOTS_JWT_SECRET:?Set OPENROOTS_JWT_SECRET}
+      OPENROOTS_BOOTSTRAP_ADMIN_EMAIL: ${OPENROOTS_BOOTSTRAP_ADMIN_EMAIL:-}
+      OPENROOTS_BOOTSTRAP_ADMIN_PASSWORD: ${OPENROOTS_BOOTSTRAP_ADMIN_PASSWORD:-}
+      OPENROOTS_INGESTION_REGISTRY_API_KEY: ${INGESTION_REGISTRY_API_KEY:?Set INGESTION_REGISTRY_API_KEY}
+      OPENROOTS_MQTT_PROVISIONING_ENABLED: "true"
+      OPENROOTS_MQTT_BROKER_HOST: mosquitto
+      OPENROOTS_MQTT_BROKER_PORT: 1883
+      OPENROOTS_MQTT_ADMIN_USERNAME: ${MQTT_ADMIN_USERNAME:-openroots-admin}
+      OPENROOTS_MQTT_ADMIN_PASSWORD: ${MQTT_ADMIN_PASSWORD}
+    depends_on:
+      database:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:?Set BACKEND_PORT}:8080"
+
+  ingestion:
+    <<: *restart
+    image: ${IMAGE_REGISTRY}/openroots-ingestion:${IMAGE_TAG}
+    environment:
+      MQTT_BROKER_URL: tcp://mosquitto:1883
+      MQTT_USERNAME: ${MQTT_INGESTOR_USERNAME:-telemetry-ingestor}
+      MQTT_PASSWORD: ${MQTT_INGESTOR_PASSWORD}
+      DATABASE_HOST: database
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${POSTGRES_DB}
+      DATABASE_USER: ${POSTGRES_USER}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD}
+      REGISTRY_URL: http://backend:8080/internal/v1/ingestion/device-registry
+      REGISTRY_API_KEY: ${INGESTION_REGISTRY_API_KEY}
+      OPENROOTS_JWT_SECRET: ${OPENROOTS_JWT_SECRET}
+      INGESTION_HTTP_ADDR: :8081
+      INGESTION_ALLOWED_ORIGINS: ${INGESTION_ALLOWED_ORIGINS:?Set INGESTION_ALLOWED_ORIGINS}
+    depends_on:
+      database:
+        condition: service_healthy
+      mosquitto:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    ports:
+      - "127.0.0.1:${INGESTION_PORT:?Set INGESTION_PORT}:8081"
+
+  frontend:
+    <<: *restart
+    image: ${IMAGE_REGISTRY}/openroots-frontend:${IMAGE_TAG}
+    depends_on:
+      - backend
+      - ingestion
+    ports:
+      - "${FRONTEND_BIND_ADDRESS:-127.0.0.1}:${FRONTEND_PORT:?Set FRONTEND_PORT}:80"
+
+volumes:
+  postgres_data:
+  mosquitto_data:
