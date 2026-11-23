@@ -161,6 +161,15 @@ jobs:
         with:
           python: ${{ vars.SMOKE_PYTHON }}
 
+      - name: Check deploy token expiry
+        shell: powershell
+        env:
+          TOKEN_TO_CHECK: ${{ secrets.GHCR_DEPLOY_TOKEN }}
+          PYTHON: ${{ steps.py.outputs.python }}
+        run: |
+          & $env:PYTHON deploy/scripts/check_token_expiry.py --name GHCR_DEPLOY_TOKEN
+          exit $LASTEXITCODE
+
       - uses: ./.github/actions/deploy-stack
         with:
           environment: dev
@@ -196,6 +205,15 @@ jobs:
         with:
           python: ${{ vars.SMOKE_PYTHON }}
           requirements: infra/backup/requirements.txt
+
+      - name: Check deploy token expiry
+        shell: powershell
+        env:
+          TOKEN_TO_CHECK: ${{ secrets.GHCR_DEPLOY_TOKEN }}
+          PYTHON: ${{ steps.py.outputs.python }}
+        run: |
+          & $env:PYTHON deploy/scripts/check_token_expiry.py --name GHCR_DEPLOY_TOKEN
+          exit $LASTEXITCODE
 
       - name: Back up before deploying
         uses: ./.github/actions/backup-stack
@@ -244,6 +262,15 @@ jobs:
         with:
           python: ${{ vars.SMOKE_PYTHON }}
           requirements: infra/backup/requirements.txt
+
+      - name: Check deploy token expiry
+        shell: powershell
+        env:
+          TOKEN_TO_CHECK: ${{ secrets.GHCR_DEPLOY_TOKEN }}
+          PYTHON: ${{ steps.py.outputs.python }}
+        run: |
+          & $env:PYTHON deploy/scripts/check_token_expiry.py --name GHCR_DEPLOY_TOKEN
+          exit $LASTEXITCODE
 
       - name: Back up before deploying
         uses: ./.github/actions/backup-stack
