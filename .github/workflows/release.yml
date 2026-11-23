@@ -185,6 +185,9 @@ jobs:
     environment:
       name: staging
       url: http://localhost:25173
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
@@ -192,6 +195,19 @@ jobs:
         uses: ./.github/actions/ops-python
         with:
           python: ${{ vars.SMOKE_PYTHON }}
+          requirements: infra/backup/requirements.txt
+
+      - name: Back up before deploying
+        uses: ./.github/actions/backup-stack
+        with:
+          environment: staging
+          reason: pre-deploy
+          python: ${{ steps.py.outputs.python }}
+          aws-role-arn: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          bucket: ${{ vars.BACKUP_BUCKET }}
+          supabase-url: ${{ vars.SUPABASE_URL }}
+          supabase-key: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
       - uses: ./.github/actions/deploy-stack
         with:
@@ -217,6 +233,9 @@ jobs:
     environment:
       name: prod
       url: http://localhost:35173
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v7
 
@@ -224,6 +243,19 @@ jobs:
         uses: ./.github/actions/ops-python
         with:
           python: ${{ vars.SMOKE_PYTHON }}
+          requirements: infra/backup/requirements.txt
+
+      - name: Back up before deploying
+        uses: ./.github/actions/backup-stack
+        with:
+          environment: prod
+          reason: pre-deploy
+          python: ${{ steps.py.outputs.python }}
+          aws-role-arn: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          bucket: ${{ vars.BACKUP_BUCKET }}
+          supabase-url: ${{ vars.SUPABASE_URL }}
+          supabase-key: ${{ secrets.SUPABASE_SERVICE_KEY }}
 
       - uses: ./.github/actions/deploy-stack
         with:

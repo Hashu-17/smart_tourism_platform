@@ -1,0 +1,76 @@
+name: Back up OpenRoots stack
+description: Back up one environment to S3, catalog it in Supabase and validate what was stored.
+
+inputs:
+  environment:
+    description: dev, staging or prod
+    required: true
+  reason:
+    description: scheduled, pre-deploy or manual
+    required: true
+  python:
+    description: Python with infra/backup/requirements.txt installed
+    required: true
+  save-images:
+    description: Store full image archives instead of digest manifests
+    required: false
+    default: 'false'
+  deploy-root:
+    description: Directory that holds one folder per environment
+    required: false
+    default: C:\openroots
+  aws-role-arn:
+    description: IAM role assumed through GitHub OIDC
+    required: true
+  aws-region:
+    description: Region of the backup bucket
+    required: true
+  bucket:
+    description: S3 bucket for backups
+    required: true
+  supabase-url:
+    description: Supabase project URL
+    required: true
+  supabase-key:
+    description: Supabase service-role key
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ inputs.aws-role-arn }}
+        aws-region: ${{ inputs.aws-region }}
+        role-session-name: openroots-backup-${{ inputs.environment }}-${{ github.run_id }}
+
+    - name: Back up and validate
+      shell: powershell
+      env:
+        BACKUP_BUCKET: ${{ inputs.bucket }}
+        SUPABASE_URL: ${{ inputs.supabase-url }}
+        SUPABASE_SERVICE_KEY: ${{ inputs.supabase-key }}
+        DEPLOY_ENV: ${{ inputs.environment }}
+        REASON: ${{ inputs.reason }}
+        SAVE_IMAGES: ${{ inputs.save-images }}
+        STACK_DIR: ${{ inputs.deploy-root }}\${{ inputs.environment }}
+        PYTHON: ${{ inputs.python }}
+      run: |
+        $extra = @()
+        if ($env:SAVE_IMAGES -eq 'true') { $extra += '--save-images' }
+        & $env:PYTHON infra/backup/backup.py --env $env:DEPLOY_ENV --stack-dir $env:STACK_DIR --reason $env:REASON @extra
+        exit $LASTEXITCODE
+
+    - name: Check backup freshness
+      if: inputs.reason == 'scheduled'
+      shell: powershell
+      env:
+        BACKUP_BUCKET: ${{ inputs.bucket }}
+        SUPABASE_URL: ${{ inputs.supabase-url }}
+        SUPABASE_SERVICE_KEY: ${{ inputs.supabase-key }}
+        DEPLOY_ENV: ${{ inputs.environment }}
+        STACK_DIR: ${{ inputs.deploy-root }}\${{ inputs.environment }}
+        PYTHON: ${{ inputs.python }}
+      run: |
+        & $env:PYTHON infra/backup/validate.py --env $env:DEPLOY_ENV --stack-dir $env:STACK_DIR --freshness-hours 26
+        exit $LASTEXITCODE

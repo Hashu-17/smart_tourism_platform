@@ -1,0 +1,83 @@
+name: Backup
+
+# Nightly backups of staging and prod; release.yml also backs up before deploying.
+on:
+  schedule:
+    - cron: '30 20 * * *'   # 02:00 IST
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to back up
+        required: true
+        default: prod
+        type: choice
+        options: [dev, staging, prod]
+      save_images:
+        description: Store full image archives (large)
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: backup ${{ matrix.environment }}
+    runs-on: [self-hosted, Windows, X64, openroots-smoke]
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        environment: ${{ fromJSON(github.event_name == 'schedule' && '["staging","prod"]' || format('["{0}"]', inputs.environment)) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: py
+        uses: ./.github/actions/ops-python
+        with:
+          python: ${{ vars.SMOKE_PYTHON }}
+          requirements: infra/backup/requirements.txt
+
+      - uses: ./.github/actions/backup-stack
+        with:
+          environment: ${{ matrix.environment }}
+          reason: ${{ github.event_name == 'schedule' && 'scheduled' || 'manual' }}
+          save-images: ${{ inputs.save_images || false }}
+          python: ${{ steps.py.outputs.python }}
+          aws-role-arn: ${{ vars.AWS_BACKUP_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          bucket: ${{ vars.BACKUP_BUCKET }}
+          supabase-url: ${{ vars.SUPABASE_URL }}
+          supabase-key: ${{ secrets.SUPABASE_SERVICE_KEY }}
+
+  flag-failure:
+    name: flag failed backup
+    needs: backup
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the backup-failure issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create backup-failure --color B60205 --description "A backup run failed validation" --force
+          body="Backup run failed: $RUN_URL (event: ${{ github.event_name }})."
+          existing=$(gh issue list --label backup-failure --state open --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "Backup failed" --label backup-failure --body "$body"
+          fi
