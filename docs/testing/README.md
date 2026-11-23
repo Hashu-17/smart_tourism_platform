@@ -15,6 +15,7 @@ and where they run**, not by test type.
 | Static checks | Lint (oxlint), type-check (`tsc`), OpenAPI codegen compile, production build | — | `npm run lint`, `npm run typecheck`, `npm run build` | every PR and push, `ci.yml` |
 | Container images | All three Dockerfiles still build | `Dockerfile`, `ingestion/Dockerfile`, `frontend/Dockerfile` | `docker build .` / `docker build ingestion` / `docker build frontend` | every PR and push, `ci.yml` → `docker` |
 | End-to-end (MQTT) | One device publishes over MQTT; the reading comes back from the API | `tests/e2e/mqtt/` | see [MQTT smoke and load tests](mqtt-smoke-and-load.md) | manual: **Actions → MQTT smoke test** |
+| Ops tooling | Release gates, health check, token policy, backup checksums and artifact checks (unittest) | `deploy/scripts/tests/`, `infra/backup/tests/` | `python -m unittest discover -s deploy/scripts/tests` and `-s infra/backup/tests` | every PR and push, `ci.yml` → `ops scripts` |
 | Load (MQTT) | A fleet of virtual devices; every reading verified in PostgreSQL, publish-to-database latency, container CPU/RAM | `tests/load/mqtt/` | see [MQTT smoke and load tests](mqtt-smoke-and-load.md) | manual: **Actions → MQTT load test** |
 
 Shared helpers for the MQTT tests (device provisioning, Python requirements,
@@ -34,14 +35,18 @@ top-level `tests/` holds suites that test the running system from outside.
 
 ## What happens on a pull request
 
-1. `ci.yml` starts on GitHub-hosted Ubuntu runners with four parallel jobs:
-   `backend`, `ingestion`, `frontend` and `docker`.
+1. `ci.yml` starts on GitHub-hosted Ubuntu runners with five parallel jobs:
+   `backend`, `ingestion`, `frontend`, `docker` and `ops scripts`.
 2. Each job reports a check on the PR. If `backend` fails, its Surefire and
    Failsafe reports are attached to the run as the `backend-test-reports`
    artifact.
-3. Branch protection blocks the merge until all four checks pass and a
+3. Branch protection blocks the merge until all five checks pass and a
    reviewer approves.
 4. Pushing again to the PR cancels the outdated run.
+
+After a merge, `release.yml` runs the same `ci.yml` again (via `workflow_call`)
+before it builds images and deploys; see
+[Deployment and release](../operations/deployment.md).
 
 The MQTT workflows use a self-hosted runner on a developer machine and are
 manual only. Never add a `pull_request` trigger to them: that would run a PR's

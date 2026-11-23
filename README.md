@@ -1,5 +1,9 @@
 # OpenRoots
 
+[![CI](https://github.com/Hashu-17/openroots/actions/workflows/ci.yml/badge.svg)](https://github.com/Hashu-17/openroots/actions/workflows/ci.yml)
+[![Release](https://github.com/Hashu-17/openroots/actions/workflows/release.yml/badge.svg)](https://github.com/Hashu-17/openroots/actions/workflows/release.yml)
+[![Backup](https://github.com/Hashu-17/openroots/actions/workflows/backup.yml/badge.svg)](https://github.com/Hashu-17/openroots/actions/workflows/backup.yml)
+
 Our platform can currently manage projects, registered devices, and telemetry ingestion and display. 
 
 ## Features
@@ -45,3 +49,9 @@ The Compose stack starts the database, MQTT broker, Spring Boot backend, Go inge
 - The in depth documentation - [Complete Documentation](docs/README.md)
 - [Testing and CI](docs/testing/README.md) — where unit, integration and end-to-end tests live, and what runs on a pull request.
 - [MQTT smoke and fleet load tests](docs/testing/mqtt-smoke-and-load.md) — run a GitHub Actions end-to-end smoke test or simulate a fleet publishing telemetry.
+
+## Operations
+
+- [Deployment and release](docs/operations/deployment.md): dev, staging and prod environments, approvals, release gates and rollback.
+- [Backups and artifact catalog](docs/operations/backups.md): nightly and pre-deploy backups to S3, the Supabase catalog, validation and restore.
+- [Deployment credentials](docs/operations/credentials.md): the 7-day deploy token policy and how to rotate secrets.
