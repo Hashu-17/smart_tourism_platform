@@ -16,6 +16,7 @@ from openroots_backup.catalog import SupabaseCatalog
 from openroots_backup.collect import (APP_SERVICES, Stack, collect_broker, collect_config,
                                       collect_database, collect_image)
 from openroots_backup.store import S3Store
+from openroots_backup.validation import record, validate_artifacts
 
 
 def required(name: str) -> str:
@@ -89,13 +90,21 @@ def main() -> int:
                 rows.append({"service": service, "status": "failed", "error": str(error)[:300]})
                 print(f"::error::{args.env} {service} backup failed: {error}")
 
-    failed = [row for row in rows if row["status"] == "failed"]
-    status = "failed" if failed else "uploaded"
-    catalog.finish_run(run_id, status, f"{len(failed)} source(s) failed" if failed else None)
+        # Read every object back from S3 before calling the run good.
+        uploaded = [{"id": r["id"], "service": r["service"], "kind": r["kind"], "s3_key": r["key"],
+                     "sha256": r["sha256"]} for r in rows if r["status"] == "uploaded"]
+        results = validate_artifacts(uploaded, store, workdir, stack.pg_restore_list)
+
+    by_id = {result.artifact_id: result for result in results}
+    for row in rows:
+        if result := by_id.get(row.get("id")):
+            row["status"], row["error"] = ("validated", None) if result.ok else ("failed", result.error)
+    collection_errors = [f"{r['service']}: {r['error']}" for r in rows if "id" not in r]
+    status = record(catalog, run_id, results, collection_errors)
     write_summary(args.env, run_id, status, rows)
     if args.report:
         args.report.write_text(json.dumps({"run_id": run_id, "status": status, "artifacts": rows}, indent=2))
-    return 1 if failed else 0
+    return 0 if status == "validated" else 1
 
 
 if __name__ == "__main__":
