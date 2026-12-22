@@ -17,6 +17,7 @@ This folder documents the current `go-mqtt-ingestion` implementation. It matches
 - [Frontend Guide](frontend/README.md)
 - [Backend Javadoc](../target/reports/apidocs/index.html)
 - [Testing and CI](testing/README.md): where tests live, when they run, what a pull request checks
+- [Computer vision](../vision/README.md): people counting and number plate reading
 
 ### Backend 
 Generate the Javadoc from the repository root:

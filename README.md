@@ -44,6 +44,19 @@ Our platform can currently manage projects, registered devices, and telemetry in
 
 The Compose stack starts the database, MQTT broker, Spring Boot backend, Go ingestion service, and frontend. On this branch MQTT telemetry is consumed by the Go service in [`ingestion/`](ingestion/README.md); everything else matches `spring-mqtt-ingestion`. Database and broker data are stored in Docker volumes. To remove those volumes and reset local data, run `docker compose down -v`.
 
+## Computer Vision
+
+[`vision/`](vision/README.md) counts people crossing a line or entering a zone at a site, and reads vehicle
+number plates. YOLOv8 detects people and vehicles, SORT or ByteTrack follows them between frames, and OSNet
+re-identification links people back after they are hidden. EasyOCR reads the plates. It runs on a camera
+feed or a video file, including a Raspberry Pi camera, and is measured on the MOT17 benchmark.
+
+```bash
+cd vision
+pip install -r requirements.txt
+python -m footfall.count --source people.mp4 --tracker bytetrack --reid --show
+```
+
 ## Documentation
 
 - The in depth documentation - [Complete Documentation](docs/README.md)
