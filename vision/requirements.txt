@@ -1,0 +1,26 @@
+# tested with Python 3.13 on macOS (Apple M3)
+ultralytics==8.4.251
+torch==2.16.0
+torchvision==0.29.2
+opencv-python==5.1.0.95
+numpy==2.5.5
+scipy==1.18.1
+pandas==3.1.2
+lap==0.5.14
+requests==2.34.2
+
+# re-identification (torchreid imports tensorboard at load time)
+torchreid==0.2.5
+tensorboard==2.22.0
+
+# evaluation
+motmetrics==1.4.0
+matplotlib==3.11.2
+pyarrow==27.0.0
+pytest==9.2.0
+
+# number plates
+easyocr==1.7.2
+
+# YouTube sources (optional). On the Pi: sudo apt install python3-picamera2
+yt-dlp==2026.12.12
